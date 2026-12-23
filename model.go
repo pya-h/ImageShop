@@ -21,6 +21,8 @@ const (
 	modeCrop
 	modeResize
 	modeHelp
+	modeCloseImg
+	modeQuit
 )
 
 type msgKind int
@@ -46,7 +48,7 @@ var (
 			Padding(1, 3)
 )
 
-const hintsText = "m:mirror  g:grey  b:sepia  i:invert  r/R:rotate  c:crop  z:resize  u:undo  U:reset  o:open  s:save  ?:help  q:quit"
+const hintsText = "m:mirror  g:grey  b:sepia  i:invert  r/R:rotate  c:crop  z:resize  u:undo  U:reset  o:open  s:save  x:close  ?:help  q:quit"
 
 type model struct {
 	img     *image.RGBA
@@ -101,11 +103,27 @@ func (m *model) startPrompt(md mode, prompt, placeholder, value string) {
 	ti.Prompt = prompt
 	ti.Placeholder = placeholder
 	ti.SetValue(value)
-	ti.Width = max(10, m.termW-12)
+	if m.img != nil {
+		ti.Width = max(10, m.termW-12)
+	} else { // in welcome section there is a blue border we don't want to mess with it.
+		ti.Width = max(10, m.termW/2)
+	}
 	ti.Focus()
 	m.prompt = ti
 	m.mode = md
 	m.msg = ""
+}
+
+func (m *model) startAreYouSurePrompt(md mode, prompt string) {
+	m.startPrompt(md, prompt, "y to close, anything else to cancel...", "")
+}
+
+func (m *model) handleAreYouSurePrompt(value string, onYes func() tea.Cmd) (tea.Model, tea.Cmd) {
+	m.mode = modeNormal
+	if strings.ToLower(value) == "y" {
+		return m, onYes()
+	}
+	return m, nil
 }
 
 func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
@@ -139,7 +157,7 @@ func (m model) updateNormal(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 	switch string(msg.Runes) {
 	case "q":
-		return m, tea.Quit
+		m.startAreYouSurePrompt(modeQuit, "quit? ▸ ")
 
 	case "?":
 		m.mode = modeHelp
@@ -225,7 +243,10 @@ func (m model) updateNormal(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		m.startPrompt(modeResize, "size ▸ ", "width,height in px…", "")
+	case "x":
+		m.startAreYouSurePrompt(modeCloseImg, "close image? ▸ ")
 	}
+
 	return m, nil
 }
 
@@ -320,6 +341,13 @@ func (m model) submitPrompt() (tea.Model, tea.Cmd) {
 		}
 		m.applyEdit(next, "resized to %d×%d", w, h)
 		m.mode = modeNormal
+	case modeCloseImg:
+		return m.handleAreYouSurePrompt(value, func() tea.Cmd {
+			m.img = nil
+			return nil
+		})
+	case modeQuit:
+		return m.handleAreYouSurePrompt(value, func() tea.Cmd { return tea.Quit })
 	}
 	return m, nil
 }
@@ -362,7 +390,7 @@ func (m model) View() string {
 	}
 
 	title := m.titleBar()
-	bottom := m.bottomBar()
+	bottom := m.bottomBar(true)
 
 	availW := m.termW - 2
 	// leave room for title, status and hints lines.
@@ -402,7 +430,7 @@ func (m model) titleBar() string {
 	return lipgloss.NewStyle().MaxWidth(m.termW).Render(line)
 }
 
-func (m model) bottomBar() string {
+func (m model) bottomBar(showHint bool) string {
 	var status string
 	switch {
 	case m.mode != modeNormal:
@@ -417,6 +445,9 @@ func (m model) bottomBar() string {
 			status = dimStyle.Render("• " + m.msg)
 		}
 	}
+	if !showHint {
+		return status
+	}
 	hints := lipgloss.NewStyle().MaxWidth(m.termW).Render(dimStyle.Render(hintsText))
 	return status + "\n" + hints
 }
@@ -426,7 +457,7 @@ func (m model) welcomeView() string {
 		dimStyle.Render("no image loaded") + "\n\n" +
 		"  " + keyStyle.Render("o") + "  open an image\n" +
 		"  " + keyStyle.Render("q") + "  quit\n\n" +
-		dimStyle.Render("tip: you can also start with  imgshop <file>")
+		dimStyle.Render("tip: you can also start with  imgshop <file>\n"+m.bottomBar(false))
 	return lipgloss.Place(m.termW, m.termH, lipgloss.Center, lipgloss.Center,
 		boxStyle.Render(body))
 }
@@ -446,6 +477,7 @@ func (m model) helpView() string {
 		{"u", "undo the last edit"},
 		{"U", "revert to the original image"},
 		{"?", "toggle this help"},
+		{"x", "close the image"},
 		{"q", "quit  (also ctrl+c)"},
 	}
 	var sb strings.Builder
